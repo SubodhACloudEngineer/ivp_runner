@@ -43,6 +43,7 @@ class FakeBrowser:
 
     def __init__(self, url, *, ask, say, headless=False):
         self.url, self.ask, self.say, self.blocked = url, ask, say, []
+        self.portal_url = url
         self.logged_in = self.closed = False
         FakeBrowser.instances.append(self)
 

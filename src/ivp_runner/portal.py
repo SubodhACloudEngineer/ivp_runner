@@ -60,15 +60,19 @@ def learn_template(url: str, ids: dict[str, str]) -> str | None:
     """Replace known IDs in ``url`` with ``{placeholders}``; None if none were found.
 
     ``ids`` maps placeholder -> value, e.g. {"site_id": "...", "mac": "aabbcc..."}.
-    Longer values are replaced first so an ID is never split.
+    Longer values are replaced first so an ID is never split. A ``portal`` entry
+    (e.g. https://manage.ac2.mist.com) is replaced too, so a learned page keeps
+    working when the org moves to another Mist cloud, but it does not count as
+    an ID: a page with no site, org or AP ID in it is not learned.
     """
     out, found = url, False
     for name, value in sorted(ids.items(), key=lambda kv: -len(kv[1] or "")):
         if not value:
             continue
-        pattern = re.compile(re.escape(value), re.IGNORECASE)
+        pattern = re.compile(re.escape(value.rstrip("/")), re.IGNORECASE)
         if pattern.search(out):
-            out, found = pattern.sub("{" + name + "}", out), True
+            out = pattern.sub("{" + name + "}", out)
+            found = found or name != "portal"
     return out if found else None
 
 
@@ -240,7 +244,7 @@ def take_screenshots(
         if shot is None:
             portal.say(f"  row {row}: no AP was judged for {', '.join(test_ids)}; no screenshot")
             continue
-        these = {**ids, "device_id": shot.device_id, "mac": shot.mac}
+        these = {**ids, "device_id": shot.device_id, "mac": shot.mac, "portal": portal.portal_url}
         url = fill_template(pages[row], these) if row in pages else None
         portal.say(f"  row {row} ({', '.join(test_ids)}): {shot.device_name}, {shot.reason}")
         instruction = (

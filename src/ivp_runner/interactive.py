@@ -36,7 +36,7 @@ from ivp_runner.results import TestResult, Verdict
 from ivp_runner.runner import EXIT_TOOL, RunConfig, RunOutcome, _is_uuid, run
 from ivp_runner.xlsx_patch import PatchError, Picture
 
-CLOUDS = (("Global", "api.mist.com"), ("EU", "api.eu.mist.com"))
+CLOUDS = (("Global", "api.mist.com"), ("EU", "api.eu.mist.com"), ("AC2", "api.ac2.mist.com"))
 DEFAULT_MOP = Path("reference") / "MOP_sample.xlsx"
 CATALOGUE = Path("catalogue") / "ap.yaml"
 MAPPING = Path("catalogue") / "mop_mapping.yaml"
@@ -107,7 +107,7 @@ def ask_cloud(ui: Ui) -> str:
         ui.say(f"  {i}) {name:7} {host}")
     ui.say(f"  {len(CLOUDS) + 1}) other")
     while True:
-        choice = ui.ask("Choose", "2")
+        choice = ui.ask("Choose (the cloud in your portal address, e.g. manage.ac2.mist.com = AC2)")
         if choice.isdigit() and 1 <= int(choice) <= len(CLOUDS):
             return CLOUDS[int(choice) - 1][1]
         if choice == str(len(CLOUDS) + 1):

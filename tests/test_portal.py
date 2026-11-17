@@ -155,7 +155,7 @@ def test_browser_is_read_only_after_login_and_learns_pages(server, tmp_path):
             tmp_path / "shots",
             pages,
         )
-        assert load_pages(pages) == {59: f"{server}/admin/#!ap/{{device_id}}/{{site_id}}"}
+        assert load_pages(pages) == {59: "{portal}/admin/#!ap/{device_id}/{site_id}"}
 
         # Second run: the page opens by itself, no question asked.
         n_asked = len(asked)
@@ -176,3 +176,16 @@ def test_browser_is_read_only_after_login_and_learns_pages(server, tmp_path):
     assert FakePortal.posts == []  # after login, no page's PUT reached the server
     assert portal.blocked and portal.blocked[0].startswith("PUT ")
     assert any("Log in there yourself" in s for s in said)
+
+
+def test_learned_page_survives_a_move_to_another_mist_cloud():
+    ids = {"portal": "https://manage.eu.mist.com", "site_id": SITE, "device_id": "dev-1"}
+    template = learn_template(f"https://manage.eu.mist.com/admin/#!ap/dev-1/{SITE}", ids)
+    assert template == "{portal}/admin/#!ap/{device_id}/{site_id}"
+    moved = {**ids, "portal": "https://manage.ac2.mist.com"}
+    assert fill_template(template, moved) == f"https://manage.ac2.mist.com/admin/#!ap/dev-1/{SITE}"
+    assert learn_template("https://manage.eu.mist.com/admin/#!dashboard", ids) is None
+
+
+def test_ac2_cloud_maps_to_its_portal():
+    assert portal_url_for("api.ac2.mist.com") == "https://manage.ac2.mist.com"
