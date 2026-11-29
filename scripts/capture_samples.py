@@ -9,6 +9,10 @@ Usage:
     python scripts/capture_samples.py \
         --org-id <org_uuid> --site-id <site_uuid> [--api-host api.mist.com]
 
+    # Site discovery (for the launcher's site list): prints field names and
+    # types only, never values, so the output is safe to share:
+    python scripts/capture_samples.py --discovery --api-host api.ac2.mist.com [--org-id <org_uuid>]
+
     # Only the site-insight / SLE candidates (for the interactive launcher):
     python scripts/capture_samples.py --insights-only \
         --org-id <org_uuid> --site-id <site_uuid> --api-host api.eu.mist.com
@@ -125,13 +129,20 @@ def save(slug: str, resp: requests.Response, token: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--org-id", required=True)
-    ap.add_argument("--site-id", required=True)
+    ap.add_argument("--org-id")
+    ap.add_argument("--site-id")
     ap.add_argument("--api-host", default="api.mist.com")
     ap.add_argument(
         "--insights-only", action="store_true", help="capture only the site-insight candidates"
     )
+    ap.add_argument(
+        "--discovery",
+        action="store_true",
+        help="capture /self and the org's site list; print their shape (no values)",
+    )
     args = ap.parse_args()
+    if not args.discovery and not (args.org_id and args.site_id):
+        ap.error("--org-id and --site-id are required (except with --discovery)")
 
     token = clean_token(os.environ.get("MIST_API_TOKEN"))
 
@@ -154,7 +165,54 @@ def main() -> int:
     return 1 if failures else 0
 
 
+def shape(value, path: str = "", out: dict | None = None) -> dict[str, set[str]]:
+    """Field path -> JSON types seen. Values are never kept. List items share `[]`."""
+    out = {} if out is None else out
+    kind = {dict: "object", list: "list", str: "str", bool: "bool", int: "int", float: "float"}
+    out.setdefault(path or "(top)", set()).add(kind.get(type(value), "null"))
+    if isinstance(value, dict):
+        for k, v in value.items():
+            shape(v, f"{path}.{k}" if path else k, out)
+    elif isinstance(value, list):
+        for v in value:
+            shape(v, f"{path}[]", out)
+    return out
+
+
+def discovery(session: requests.Session, base: str, args, token: str) -> int:
+    """GET /api/v1/self and, with --org-id, the org's site list. Print shapes only."""
+    calls = [("discovery_self", "/api/v1/self", {})]
+    if args.org_id:
+        calls.append(("discovery_org_sites", f"/api/v1/orgs/{args.org_id}/sites", {"limit": 1000}))
+    failures = 0
+    for slug, path, params in calls:
+        resp = get(session, base, path, params)
+        save(slug, resp, token)
+        failures += not resp.ok
+        print(
+            f"\n=== shape of GET {path.replace(args.org_id or '-', '<org_id>')} "
+            f"(HTTP {resp.status_code}; field names and types only, no values) ==="
+        )
+        paging = sorted(k for k in resp.headers if k.lower().startswith("x-page-"))
+        if paging:
+            print(f"paging headers: {', '.join(paging)}")
+        try:
+            body = resp.json()
+        except ValueError:
+            print("(not JSON)")
+            continue
+        if isinstance(body, list):
+            print(f"list of {len(body)} item(s)")
+        for p, kinds in sorted(shape(body).items()):
+            print(f"  {p}: {'/'.join(sorted(kinds))}")
+    print("\nCopy everything from the first '===' line and send it. The full responses are")
+    print(f"in {SAMPLES_DIR} (git-ignored); they contain names, so don't share those files.")
+    return failures
+
+
 def capture(session: requests.Session, base: str, args, token: str) -> int:
+    if args.discovery:
+        return discovery(session, base, args, token)
     failures = 0
     print("site insight candidates (a 404 just means the data is not there):")
     for slug, path, params in insight_endpoints(args.org_id, args.site_id):

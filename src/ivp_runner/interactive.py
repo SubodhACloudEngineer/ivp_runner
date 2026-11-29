@@ -119,6 +119,8 @@ def ask_site(ui: Ui, collector: MistApiCollector, scratch: Path) -> tuple[str, d
     """Site ID -> (site_id, site document, AP stats items). Re-asks on a wrong ID."""
     while True:
         site_id = ui.ask("Site ID (from the Mist portal)")
+        if not site_id:
+            continue
         if not _is_uuid(site_id):
             ui.problem(
                 f"{site_id!r} is not a Mist site ID",
