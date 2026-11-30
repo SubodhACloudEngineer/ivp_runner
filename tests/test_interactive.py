@@ -261,3 +261,25 @@ def test_match_site():
     assert len(guided.match_site("lab", sites)) == 2
     assert guided.match_site("nowhere", sites) == []
     assert guided.match_site("9", sites) == []
+
+
+class UntrustedPortal(FakeBrowser):
+    def login(self):
+        from ivp_runner.portal import NSS_FIX, PortalError
+
+        raise PortalError("the browser does not trust the certificate for manage.example", NSS_FIX)
+
+
+def test_portal_failure_closes_the_browser_and_can_continue_without_screenshots(workdir):
+    ui, said, _ = scripted(
+        [SITE, "MOP.xlsx", "6", "y", "y", "0"]
+    )  # screenshots? yes; continue? yes
+    code = guided.main(
+        ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None, portal_factory=UntrustedPortal
+    )
+    out = text(said)
+    assert code != 3 and "does not trust the certificate" in out and "certutil" in out
+    assert "Traceback" not in out
+    (browser,) = FakeBrowser.instances
+    assert browser.closed
+    assert list((workdir / "out").glob("*/MOP_*.xlsx"))  # the run still completed

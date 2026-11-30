@@ -45,6 +45,42 @@ class PortalError(Exception):
         self.problem, self.fix = problem, fix
 
 
+# Chromium on Linux/WSL trusts the NSS store in ~/.pki/nssdb, not the Windows
+# store and not REQUESTS_CA_BUNDLE. Verified: importing the inspecting CA there
+# turns ERR_CERT_AUTHORITY_INVALID into a normal page load.
+NSS_FIX = (
+    "This network inspects TLS and the browser doesn't trust the company certificate yet. "
+    "Add the same root certificate you exported for Python to the browser's store, once: "
+    "sudo apt-get install -y libnss3-tools; mkdir -p ~/.pki/nssdb; "
+    "[ -f ~/.pki/nssdb/cert9.db ] || certutil -d sql:$HOME/.pki/nssdb -N --empty-password; "
+    'certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n corp-root -i /mnt/c/certs/corp-root.cer '
+    "-- then run again. Do not switch certificate checks off."
+)
+
+
+def browser_error(e: Exception, url: str) -> PortalError:
+    text = str(e)
+    first = text.splitlines()[0] if text else type(e).__name__
+    host = re.sub(r"^https?://([^/]+).*$", r"\1", url)
+    if "ERR_CERT_" in text:
+        code = re.search(r"ERR_CERT_[A-Z_]+", text).group(0)
+        return PortalError(
+            f"the browser does not trust the certificate for {host} ({code})", NSS_FIX
+        )
+    if "ERR_NAME_NOT_RESOLVED" in text:
+        return PortalError(f"the browser cannot resolve {host}", "Check the portal address.")
+    if "ERR_PROXY" in text or "ERR_TUNNEL" in text:
+        return PortalError(
+            f"the browser's proxy refused {host}", "Check HTTPS_PROXY and that the proxy allows it."
+        )
+    if "Timeout" in text:
+        return PortalError(
+            f"{host} did not finish loading within 60 s",
+            "The page may still be fine: run again, or check the network.",
+        )
+    return PortalError(f"the browser could not open {url}: {first}", "")
+
+
 def portal_url_for(api_host: str) -> str | None:
     """``https://manage.eu.mist.com`` for ``api.eu.mist.com``; None if not a Mist API host."""
     host = api_host.split(":")[0]
@@ -197,8 +233,14 @@ class Portal:
             except Exception:
                 pass
 
+    def _goto(self, url: str, **kw) -> None:
+        try:
+            self._page.goto(url, **kw)
+        except Exception as e:  # playwright's Error: name it, never a traceback
+            raise browser_error(e, url) from None
+
     def login(self) -> None:
-        self._page.goto(self.portal_url)
+        self._goto(self.portal_url)
         self.say(f"A browser window opened on {self.portal_url}.")
         self.say("Log in there yourself (SSO/MFA are fine). The tool never sees your password.")
         self.ask("Press Enter here once you are logged in and can see your organization... ")
@@ -216,7 +258,7 @@ class Portal:
     def capture(self, url: str | None, instruction: str) -> tuple[bytes, str]:
         """Screenshot ``url`` (opened automatically) or, if None, the page the engineer opens."""
         if url:
-            self._page.goto(url, wait_until="networkidle", timeout=60_000)
+            self._goto(url, wait_until="networkidle", timeout=60_000)
             self._page.wait_for_timeout(SETTLE_MS)
         else:
             self.say(instruction)
@@ -252,7 +294,14 @@ def take_screenshots(
             if url is None
             else ""
         )
-        png, final_url = portal.capture(url, instruction)
+        try:
+            png, final_url = portal.capture(url, instruction)
+        except Exception as exc:  # one bad page must not cost the other rows
+            e = exc if isinstance(exc, PortalError) else browser_error(exc, url or "")
+            portal.say(f"    no screenshot for row {row}: {e.problem}")
+            if e.fix:
+                portal.say(f"    What to do: {e.fix}")
+            continue
         if url is None:
             learned = learn_template(final_url, these)
             if learned:

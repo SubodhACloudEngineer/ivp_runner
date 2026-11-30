@@ -382,10 +382,14 @@ def run_section(
         url = portal_url_for(api_host) or ui.ask(
             "Mist portal address, e.g. https://manage.mist.com"
         )
+        opened = None
         try:
-            portal = portal_factory(url, ask=ui.ask_raw, say=ui.say).__enter__()
-            portal.login()
+            opened = portal_factory(url, ask=ui.ask_raw, say=ui.say).__enter__()
+            opened.login()
+            portal = opened
         except PortalError as e:
+            if opened is not None:
+                opened.__exit__(None, None, None)  # close the browser window
             ui.problem(e.problem, e.fix)
             portal = None
             if not ui.yes("Continue without screenshots?", True):

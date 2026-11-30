@@ -189,3 +189,22 @@ def test_learned_page_survives_a_move_to_another_mist_cloud():
 
 def test_ac2_cloud_maps_to_its_portal():
     assert portal_url_for("api.ac2.mist.com") == "https://manage.ac2.mist.com"
+
+
+@pytest.mark.parametrize(
+    "message, problem, fix",
+    [
+        (
+            "Page.goto: net::ERR_CERT_AUTHORITY_INVALID at https://manage.ac2.mist.com/",
+            "does not trust the certificate for manage.ac2.mist.com (ERR_CERT_AUTHORITY_INVALID)",
+            "certutil -d sql:$HOME/.pki/nssdb",
+        ),
+        ("net::ERR_NAME_NOT_RESOLVED", "cannot resolve manage.ac2.mist.com", "portal address"),
+        ("Timeout 60000ms exceeded.", "did not finish loading", "run again"),
+    ],
+)
+def test_browser_errors_are_named(message, problem, fix):
+    from ivp_runner.portal import browser_error
+
+    e = browser_error(RuntimeError(message), "https://manage.ac2.mist.com/")
+    assert problem in e.problem and fix in e.fix
