@@ -118,6 +118,29 @@ from the catalogue, not from here. It is listed for reference only.
 | `org_id` | str | always | Org UUID. Lets the launcher ask for the site ID only. |
 | `timezone` | str | always | IANA name. Used for site-local timestamp rendering. |
 
+## Endpoint: self
+
+`GET /api/v1/self`, which returns one object describing the token's account.
+Captured on the AC2 cloud. Only the org list is read, for the guided mode's
+org picker.
+
+| Path | Type | Presence | Notes |
+|---|---|---|---|
+| `privileges` | list[object] | always | What the account can reach |
+| `privileges[].org_id` | str | conditional | Entries without it are skipped |
+| `privileges[].name` | str | always | Shown next to the org ID; not relied on |
+
+## Endpoint: org sites
+
+`GET /api/v1/orgs/{org_id}/sites`, which returns a list with one item per site.
+Captured on the AC2 cloud. Paged like AP stats (`limit`, `page`, `X-Page-*`
+headers seen). Read only by the guided mode's site picker.
+
+| Path | Type | Presence | Notes |
+|---|---|---|---|
+| `id` | str | always | Site UUID |
+| `name` | str | always | |
+
 ## Answerability
 
 | Test ID | Coverage | Fields | Gap |

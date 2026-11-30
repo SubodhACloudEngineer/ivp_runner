@@ -65,6 +65,14 @@ SOURCES: dict[str, Source] = {
         kind="object",
         inventory_section="Endpoint: site",
     ),
+    # Guided mode's org and site pickers; no check reads these.
+    "self": Source(path="/api/v1/self", kind="object", inventory_section="Endpoint: self"),
+    "org_sites": Source(
+        path="/api/v1/orgs/{org_id}/sites",
+        kind="list",
+        identity={"id": "id", "name": "name"},
+        inventory_section="Endpoint: org sites",
+    ),
 }
 # Fetched at run start whatever the catalogue says: name and timezone for the results.
 ALWAYS_AT_START = ("site",)
@@ -219,17 +227,25 @@ class MistApiCollector:
 
     # ------------------------------------------------------------ fetching
 
-    def fetch(self, source: str, site_id: str, run_dir: str | Path, phase: str) -> Payload:
+    def fetch(
+        self, source: str, site_id: str, run_dir: str | Path, phase: str, org_id: str = ""
+    ) -> Payload:
         if source not in SOURCES:
             raise CollectError(f"unknown mist_api source {source!r}")
         spec = SOURCES[source]
         raw_dir = Path(run_dir) / "raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
-        path = spec.path.format(site_id=site_id)
+        path = spec.path.format(site_id=site_id, org_id=org_id)
+        if "{org_id}" in spec.path:
+            subject = f"org {org_id}"
+        elif "{site_id}" in spec.path:
+            subject = f"site {site_id}"
+        else:
+            subject = "your account"
 
         if spec.kind == "object":
             body, data, _ = self._get_json(
-                path, dict(spec.params), raw_dir / f"{source}.{phase}.json", site_id
+                path, dict(spec.params), raw_dir / f"{source}.{phase}.json", subject
             )
             if not isinstance(data, dict):
                 raise CollectError(
@@ -250,7 +266,7 @@ class MistApiCollector:
         for page in range(1, MAX_PAGES + 1):
             params = {**spec.params, "limit": str(self._page_limit), "page": str(page)}
             _, data, headers = self._get_json(
-                path, params, raw_dir / f"{source}.{phase}.p{page}.json", site_id
+                path, params, raw_dir / f"{source}.{phase}.p{page}.json", subject
             )
             total = _int_header(headers, "X-Page-Total", total)
             if not isinstance(data, list):
@@ -293,7 +309,7 @@ class MistApiCollector:
         )
 
     def _get_json(
-        self, path: str, params: dict, save_to: Path, site_id: str = ""
+        self, path: str, params: dict, save_to: Path, subject: str = ""
     ) -> tuple[bytes, Any, dict]:
         """GET with retries; save the body verbatim (token scrubbed).
 
@@ -302,6 +318,7 @@ class MistApiCollector:
         url = f"https://{self._host}{path}"
         headers = {"Authorization": f"Token {self._token}", "Accept": "application/json"}
         host = self._host
+        is_site = subject.startswith("site ")
         for attempt in range(1, self._max_retries + 2):
             entry = {
                 "path": path,
@@ -355,25 +372,31 @@ class MistApiCollector:
                 )
             if status == 403:
                 raise CollectError(
-                    f"the API token cannot read site {site_id} (HTTP 403 from {host})",
+                    f"the API token cannot read {subject} (HTTP 403 from {host})",
                     kind="forbidden",
-                    fix="The token is valid but has no access to this site. Check --site "
-                    "belongs to the org you expect, and that the token's account or org "
-                    "token has at least read-only (Observer) access to it.",
+                    fix=f"The token is valid but has no access to this {subject.split()[0]}. "
+                    "Check the ID belongs to the org you expect, and that the token's account "
+                    "or org token has at least read-only (Observer) access to it.",
                 )
             if status == 404:
                 raise CollectError(
-                    f"site {site_id} was not found on {host} (HTTP 404)",
+                    f"{subject} was not found on {host} (HTTP 404)",
                     kind="not_found",
-                    fix="Check --site is the site's UUID as shown in the Mist portal's site "
-                    "settings. If the ID is right, the org may live on another Mist cloud: "
-                    "check --api-host (api.mist.com global, api.eu.mist.com EU).",
+                    fix=(
+                        "Check --site is the site's UUID as shown in the Mist portal's site "
+                        "settings. "
+                        if is_site
+                        else ""
+                    )
+                    + "If the ID is right, the org may live on another Mist cloud: "
+                    "check --api-host (api.mist.com global, api.eu.mist.com EU, "
+                    "api.ac2.mist.com AC2).",
                 )
             if status == 400:
                 raise CollectError(
-                    f"Mist rejected the request for site {site_id} as malformed (HTTP 400)",
+                    f"Mist rejected the request for {subject} as malformed (HTTP 400)",
                     kind="bad_request",
-                    fix="--site is usually the cause: it must be the site's UUID, "
+                    fix="A malformed ID is usually the cause: Mist IDs are UUIDs, "
                     "e.g. 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0.",
                 )
             if status >= 400:

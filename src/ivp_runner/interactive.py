@@ -115,16 +115,106 @@ def ask_cloud(ui: Ui) -> str:
         ui.say("  Please type one of the numbers.")
 
 
+# Fields the pickers read, per docs/field_inventory.md (a test checks them).
+PICKER_FIELDS = (
+    ("Endpoint: self", "privileges"),
+    ("Endpoint: self", "privileges[].org_id"),
+    ("Endpoint: self", "privileges[].name"),
+    ("Endpoint: org sites", "id"),
+    ("Endpoint: org sites", "name"),
+)
+
+
+def orgs_from_self(doc: dict) -> list[tuple[str, str]]:
+    """(org_id, name) for every org the account can reach, first entry per org kept."""
+    seen: dict[str, str] = {}
+    for p in doc.get("privileges") or []:
+        if isinstance(p, dict) and _is_uuid(str(p.get("org_id") or "")):
+            seen.setdefault(str(p["org_id"]), str(p.get("name") or ""))
+    return sorted(seen.items(), key=lambda kv: kv[1].lower())
+
+
+def match_site(answer: str, sites: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Sites (id, name) matching a number, an ID, an exact name, or part of a name."""
+    a = answer.strip()
+    if a.isdigit() and 1 <= int(a) <= len(sites):
+        return [sites[int(a) - 1]]
+    by_id = [s for s in sites if s[0].lower() == a.lower()]
+    if by_id:
+        return by_id
+    exact = [s for s in sites if s[1].lower() == a.lower()]
+    if exact:
+        return exact
+    return [s for s in sites if a.lower() in s[1].lower()]
+
+
+def ask_org(ui: Ui, collector: MistApiCollector, scratch: Path) -> str:
+    """The org: found from the token when possible, else typed."""
+    try:
+        orgs = orgs_from_self(collector.fetch("self", "", scratch, "discovery").data)
+    except CollectError as e:
+        if e.fatal and e.kind not in ("forbidden", "not_found"):
+            ui.problem(str(e), e.fix)
+            raise SystemExit(EXIT_TOOL) from None
+        orgs = []
+    if len(orgs) == 1:
+        ui.say(f"Organization: {orgs[0][1] or orgs[0][0]}")
+        return orgs[0][0]
+    if orgs:
+        ui.say("Organizations this API token can see:")
+        for i, (oid, name) in enumerate(orgs, 1):
+            ui.say(f"  {i}) {name:30}  {oid}")
+        while True:
+            choice = ui.ask("Which organization (number)")
+            if choice.isdigit() and 1 <= int(choice) <= len(orgs):
+                return orgs[int(choice) - 1][0]
+            ui.say("  Please type one of the numbers.")
+    while True:  # e.g. an org token that /self doesn't describe
+        oid = ui.ask("Org ID (Mist portal: Organization > Settings)")
+        if _is_uuid(oid):
+            return oid
+        if oid:
+            ui.problem(f"{oid!r} is not a Mist org ID", "Org IDs are UUIDs.")
+
+
 def ask_site(ui: Ui, collector: MistApiCollector, scratch: Path) -> tuple[str, dict, list[dict]]:
-    """Site ID -> (site_id, site document, AP stats items). Re-asks on a wrong ID."""
+    """Pick a site by number, name or ID -> (site_id, site document, AP stats items)."""
+    org_id = ask_org(ui, collector, scratch)
+    try:
+        listed = collector.fetch("org_sites", "", scratch, "discovery", org_id=org_id).items
+        sites = sorted(
+            ((str(s.get("id")), str(s.get("name") or "")) for s in listed if s.get("id")),
+            key=lambda s: s[1].lower(),
+        )
+    except CollectError as e:
+        ui.problem(f"could not list the org's sites: {e}", e.fix)
+        if e.kind == "auth":
+            raise SystemExit(EXIT_TOOL) from None
+        sites = []
+    if sites:
+        ui.heading(f"Sites ({len(sites)})")
+        width = min(max(len(n) for _, n in sites), 40)
+        for i, (sid, name) in enumerate(sites, 1):
+            ui.say(f"  {i:>3}) {name[:40]:{width}}  {sid}")
     while True:
-        site_id = ui.ask("Site ID (from the Mist portal)")
-        if not site_id:
+        answer = ui.ask("Site (number, name or ID)" if sites else "Site ID")
+        if not answer:
             continue
-        if not _is_uuid(site_id):
+        found = match_site(answer, sites) if sites else []
+        if len(found) > 1:
+            ui.say(f"  {len(found)} sites match {answer!r}:")
+            for sid, name in found:
+                ui.say(f"       {name}  {sid}")
+            ui.say("  Type more of the name, its number or its ID.")
+            continue
+        if found:
+            site_id = found[0][0]
+        elif _is_uuid(answer):
+            site_id = answer  # not in the list (or no list): let Mist decide
+        else:
             ui.problem(
-                f"{site_id!r} is not a Mist site ID",
-                "Site IDs are UUIDs like 0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0, not site names.",
+                f"no site matches {answer!r}",
+                "Type the number from the list, part of the site name, or the site ID.",
             )
             continue
         ui.say("  reading the site from Mist...")

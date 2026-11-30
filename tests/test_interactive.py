@@ -28,8 +28,27 @@ HEADERS = {
 }
 
 
+OTHER_SITES = [
+    ("00000000-0000-4000-8000-0000000000b1", "Lab North"),
+    ("00000000-0000-4000-8000-0000000000b2", "Lab South"),
+]
+
+
 class SiteWithOrg(FakeMist):
+    """Also serves /self (one org) and the org's site list, in the captured shapes."""
+
+    privileges = [{"scope": "org", "org_id": ORG, "name": "Test Org", "role": "read"}]
+
     def get(self, url, *, headers, params, timeout):
+        if self.status == 200 and url.endswith("/api/v1/self"):
+            self.calls.append(url)
+            return Resp(200, {"name": "Tester", "privileges": self.privileges})
+        if self.status == 200 and url.endswith(f"/orgs/{ORG}/sites"):
+            self.calls.append(url)
+            items = [{"id": SITE, "name": "Main Office"}] + [
+                {"id": i, "name": n} for i, n in OTHER_SITES
+            ]
+            return Resp(200, items, {"X-Page-Total": str(len(items))})
         if url.endswith(f"/sites/{self.site_id}"):
             self.calls.append(url)
             return Resp(200, {**self.site, "org_id": ORG})
@@ -110,7 +129,7 @@ def test_guided_run_of_verify_ap(workdir):
     items = [ap(1), ap(2, power_constrained=True), disconnected(9)]
     ui, said, _ = scripted(
         [
-            "Branch-Office",  # not an ID: asked again
+            "Branch-Office",  # no such site: asked again
             SITE,
             "MOP.xlsx",
             "3",  # Voice: not available
@@ -125,7 +144,8 @@ def test_guided_run_of_verify_ap(workdir):
     out = text(said)
 
     assert code == 1  # AP 2 is power-constrained
-    assert "is not a Mist site ID" in out
+    assert "no site matches 'Branch-Office'" in out
+    assert "Organization: Test Org" in out and "Main Office" in out and "Lab South" in out
     # insights
     assert "Site insights" in out and "3 total: 2 connected, 1 not connected (AP-TEST-9)" in out
     # menu: all six sheet sections, five marked
@@ -188,3 +208,56 @@ def test_prompts_live_only_in_the_guided_mode():
     for f in (ROOT / "src").rglob("*.py"):
         if f.name != "interactive.py":
             assert "input(" not in f.read_text(encoding="utf-8"), f
+
+
+def test_site_can_be_picked_by_number_name_or_part_of_a_name(workdir):
+    for answer in ("3", "main office", "Main", SITE):  # list is sorted by name
+        ui, said, _ = scripted([answer, "MOP.xlsx", "0"])
+        code = guided.main(ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None)
+        assert code == 0 and "Site insights" in text(said), answer
+
+
+def test_ambiguous_name_lists_the_matches_and_asks_again(workdir):
+    ui, said, _ = scripted(["lab", SITE, "MOP.xlsx", "0"])
+    guided.main(ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None)
+    assert "2 sites match 'lab':" in text(said)
+
+
+def test_several_orgs_are_offered_as_a_menu(workdir, monkeypatch):
+    other = "00000000-0000-4000-8000-0000000000f2"
+    monkeypatch.setattr(
+        SiteWithOrg,
+        "privileges",
+        [
+            {"scope": "org", "org_id": ORG, "name": "Test Org"},
+            {"scope": "org", "org_id": other, "name": "Another Org"},
+            {"scope": "msp", "msp_id": "m", "name": "An MSP"},  # no org_id: skipped
+        ],
+    )
+    ui, said, _ = scripted(["2", SITE, "MOP.xlsx", "0"])  # "Test Org" sorts second
+    assert guided.main(ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None) == 0
+    out = text(said)
+    assert "Organizations this API token can see:" in out and "An MSP" not in out
+
+
+def test_without_a_site_list_a_site_id_still_works(workdir, monkeypatch):
+    monkeypatch.setattr(SiteWithOrg, "privileges", [])  # e.g. an org token
+    ui, said, _ = scripted([ORG, SITE, "MOP.xlsx", "0"])
+    assert guided.main(ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None) == 0
+
+
+def test_picker_fields_are_in_the_inventory():
+    from ivp_runner.catalogue import DEFAULT_INVENTORY, inventory_sections
+
+    sections = inventory_sections(DEFAULT_INVENTORY.read_text(encoding="utf-8"))
+    assert [f for f in guided.PICKER_FIELDS if f[1] not in sections.get(f[0], set())] == []
+
+
+def test_match_site():
+    sites = [("id-1", "Lab North"), ("id-2", "Lab South"), ("id-3", "HQ")]
+    assert guided.match_site("3", sites) == [("id-3", "HQ")]
+    assert guided.match_site("ID-2", sites) == [("id-2", "Lab South")]
+    assert guided.match_site("hq", sites) == [("id-3", "HQ")]
+    assert len(guided.match_site("lab", sites)) == 2
+    assert guided.match_site("nowhere", sites) == []
+    assert guided.match_site("9", sites) == []
