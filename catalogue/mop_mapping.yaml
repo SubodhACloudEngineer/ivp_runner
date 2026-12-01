@@ -9,7 +9,7 @@ schema_version: 1
 sheet: IVP Test Plan
 description_column: B
 status_column: D
-evidence_column: H   # portal screenshot (PNG) is anchored here
+evidence_column: H   # row summary card (PNG) is anchored here
 section_column: A    # section headers, for the interactive menu
 
 # The status column has a dropdown limited to these values.

@@ -1,12 +1,10 @@
 """Guided mode end to end: scripted answers, fake Mist API, fake portal. No network."""
 
-import io
 import zipfile
 from pathlib import Path
 
 import openpyxl
 import pytest
-from PIL import Image
 
 import ivp_runner.interactive as guided
 from ivp_runner.cli import main as cli_main
@@ -55,32 +53,6 @@ class SiteWithOrg(FakeMist):
         return super().get(url, headers=headers, params=params, timeout=timeout)
 
 
-class FakeBrowser:
-    """Stands in for Portal: same interface, no Chromium."""
-
-    instances: list["FakeBrowser"] = []
-
-    def __init__(self, url, *, ask, say, headless=False):
-        self.url, self.ask, self.say, self.blocked = url, ask, say, []
-        self.portal_url = url
-        self.logged_in = self.closed = False
-        FakeBrowser.instances.append(self)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.closed = True
-
-    def login(self):
-        self.logged_in = True
-
-    def capture(self, url, instruction):
-        b = io.BytesIO()
-        Image.new("RGB", (1280, 800), "navy").save(b, "PNG")
-        return b.getvalue(), url or f"https://portal.example/ap/{self.url}"
-
-
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
     """A working folder with the MOP; catalogue paths stay absolute."""
@@ -105,7 +77,6 @@ def workdir(tmp_path, monkeypatch):
         .replace("00000002-1111-4111-8111-000000000002", SITE),
         encoding="utf-8",
     )
-    FakeBrowser.instances = []
     return tmp_path
 
 
@@ -134,13 +105,10 @@ def test_guided_run_of_verify_ap(workdir):
             "MOP.xlsx",
             "3",  # Voice: not available
             "6",  # Verify AP
-            "y",  # screenshots
             "0",  # exit after the run
         ]
     )
-    code = guided.main(
-        ui, session=SiteWithOrg(SITE, items), sleep=lambda s: None, portal_factory=FakeBrowser
-    )
+    code = guided.main(ui, session=SiteWithOrg(SITE, items), sleep=lambda s: None)
     out = text(said)
 
     assert code == 1  # AP 2 is power-constrained
@@ -155,16 +123,12 @@ def test_guided_run_of_verify_ap(workdir):
     # live results, per check, with the failing AP explained
     assert "AP-02  AP is not power-constrained (full PoE power)" in out
     assert "FAIL AP-TEST-2:" in out
-    # screenshots: one per row, browser logged in and closed
-    (browser,) = FakeBrowser.instances
-    assert browser.url == "https://manage.eu.mist.com"
-    assert browser.logged_in and browser.closed
+    # evidence: one row summary card per MOP row in column H
     (book,) = (workdir / "out").glob("*/MOP_*.xlsx")
     with zipfile.ZipFile(book) as z:
         media = [n for n in z.namelist() if n.startswith("xl/media/ivp_runner_")]
     assert len(media) == 5
     assert read_cell_texts(book, "IVP Test Plan", ["D59"]) == {"D59": "Issue Reported"}
-    assert len(list((workdir / "out").glob("*/screenshots/row*.png"))) == 5
 
 
 def test_token_is_asked_hidden_when_not_exported(workdir, monkeypatch):
@@ -185,17 +149,6 @@ def test_bad_token_is_explained(workdir):
     ui, said, _ = scripted([SITE])
     code = guided.main(ui, session=SiteWithOrg(SITE, [], status=401), sleep=lambda s: None)
     assert code == 3 and "Mist rejected the API token" in text(said)
-
-
-def test_continuing_without_screenshots_leaves_column_h_empty(workdir):
-    ui, said, _ = scripted([SITE, "MOP.xlsx", "6", "n", "0"])
-    guided.main(
-        ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None, portal_factory=FakeBrowser
-    )
-    (book,) = (workdir / "out").glob("*/MOP_*.xlsx")
-    with zipfile.ZipFile(book) as z:
-        assert not [n for n in z.namelist() if n.startswith("xl/media/ivp_runner_")]
-    assert FakeBrowser.instances == []
 
 
 def test_ivp_without_arguments_starts_guided_mode(monkeypatch):
@@ -261,25 +214,3 @@ def test_match_site():
     assert len(guided.match_site("lab", sites)) == 2
     assert guided.match_site("nowhere", sites) == []
     assert guided.match_site("9", sites) == []
-
-
-class UntrustedPortal(FakeBrowser):
-    def login(self):
-        from ivp_runner.portal import NSS_FIX, PortalError
-
-        raise PortalError("the browser does not trust the certificate for manage.example", NSS_FIX)
-
-
-def test_portal_failure_closes_the_browser_and_can_continue_without_screenshots(workdir):
-    ui, said, _ = scripted(
-        [SITE, "MOP.xlsx", "6", "y", "y", "0"]
-    )  # screenshots? yes; continue? yes
-    code = guided.main(
-        ui, session=SiteWithOrg(SITE, [ap(1)]), sleep=lambda s: None, portal_factory=UntrustedPortal
-    )
-    out = text(said)
-    assert code != 3 and "does not trust the certificate" in out and "certutil" in out
-    assert "Traceback" not in out
-    (browser,) = FakeBrowser.instances
-    assert browser.closed
-    assert list((workdir / "out").glob("*/MOP_*.xlsx"))  # the run still completed

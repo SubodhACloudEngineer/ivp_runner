@@ -4,9 +4,8 @@ Reads the source workbook (normally under reference/) and writes a patched
 copy (normally under out/). The source is never opened for writing.
 
 Per mapped row: the rolled-up status goes into the status column, and the
-caller's picture for that row (a Mist portal screenshot) is anchored in the
-evidence column. Rows without a picture get none: summary cards stay in the
-run folder, never in the workbook.
+row summary card (PNG) is anchored in the evidence column. Per-device cards
+stay in the run folder's evidence/ directory.
 """
 
 from __future__ import annotations
@@ -138,11 +137,7 @@ def render_cells(
 def render_pictures(
     mapping: MopMapping, results: Sequence[TestResult], catalogue: Catalogue
 ) -> list[Picture]:
-    """One row summary card per mapped row. Pure.
-
-    The cards are saved in the run folder (evidence/mop_rows/); the workbook's
-    evidence column gets portal screenshots instead.
-    """
+    """One row summary card per mapped row, anchored in the evidence column. Pure."""
     pictures = []
     for rm, present, by_test in _mapped_rows(mapping, results):
         rows_results = [r for t in present for r in by_test[t]]
@@ -169,28 +164,22 @@ def write_results(
     catalogue: Catalogue,
     src: str | Path,
     dst: str | Path,
-    pictures: Sequence[Picture] = (),
 ) -> WriteReport:
     """Validate the template, then write the patched copy to ``dst``.
 
-    Status text goes into the status column; each of ``pictures`` (normally a
-    portal screenshot per row) is anchored at its cell in the evidence column.
-    Refuses (PatchError, nothing written) if a row's description doesn't match
-    the mapping, if an evidence cell holds text a human wrote, if it already
-    holds someone else's picture, or if a picture is aimed outside the
-    evidence column of a row that has results.
+    Status text goes into the status column; a row summary card is anchored in
+    the evidence column. Refuses (PatchError, nothing written) if a row's
+    description doesn't match the mapping, if an evidence cell holds text a
+    human wrote, or if it already holds someone else's picture.
     """
     cells = render_cells(mapping, results, catalogue)
     if not cells:
         raise PatchError("no mapped checks in these results; nothing to write")
-    allowed = {f"{mapping.evidence_column}{ref[len(mapping.status_column) :]}" for ref in cells}
     for ref in check_template(mapping, src):
         cells[ref] = ""  # text from an earlier ivp-runner version; the picture replaces it
 
-    stray = [p.cell for p in pictures if p.cell not in allowed]
-    if stray:
-        raise PatchError(f"pictures aimed outside the evidence cells of these results: {stray}")
-    patch_workbook(src, dst, mapping.sheet, cells, list(pictures))
+    pictures = render_pictures(mapping, results, catalogue)
+    patch_workbook(src, dst, mapping.sheet, cells, pictures)
     return WriteReport(cells=cells, pictures=[p.cell for p in pictures])
 
 

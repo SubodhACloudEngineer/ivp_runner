@@ -2,9 +2,8 @@
 
 Asks for what it needs (token if not exported, Mist cloud, site ID, MOP
 workbook), shows site insights, then a numbered menu of the IVP Test Plan
-sections. Running a section prints each AP's verdict as it is judged, takes
-Mist portal screenshots for the MOP's evidence column, and writes the
-populated workbook copy.
+sections. Running a section prints each AP's verdict as it is judged and
+writes the populated workbook copy, with a summary card per row as evidence.
 
 All prompting lives in this module; every prompt function is injectable so
 the flow is tested without a keyboard.
@@ -31,10 +30,9 @@ from ivp_runner.collectors import CollectError, CollectorConfigError, normalize_
 from ivp_runner.collectors.mist_api import MistApiCollector
 from ivp_runner.insights import site_insights
 from ivp_runner.mop_writer import MenuEntry, load_mapping, read_sections
-from ivp_runner.portal import Portal, PortalError, caption, portal_url_for, take_screenshots
 from ivp_runner.results import TestResult, Verdict
 from ivp_runner.runner import EXIT_TOOL, RunConfig, RunOutcome, _is_uuid, run
-from ivp_runner.xlsx_patch import PatchError, Picture
+from ivp_runner.xlsx_patch import PatchError
 
 CLOUDS = (("Global", "api.mist.com"), ("EU", "api.eu.mist.com"), ("AC2", "api.ac2.mist.com"))
 DEFAULT_MOP = Path("reference") / "MOP_sample.xlsx"
@@ -373,47 +371,9 @@ def run_section(
     profile: Path,
     session: Any = None,
     sleep: Any = None,
-    portal_factory: Callable[..., Portal] = Portal,
 ) -> RunOutcome:
     catalogue = load_catalogue(CATALOGUE)
     ui.heading(f"Running: {entry.text}")
-    portal: Portal | None = None
-    if ui.yes("Take Mist portal screenshots for the MOP (you log in to the portal by hand)?", True):
-        url = portal_url_for(api_host) or ui.ask(
-            "Mist portal address, e.g. https://manage.mist.com"
-        )
-        opened = None
-        try:
-            opened = portal_factory(url, ask=ui.ask_raw, say=ui.say).__enter__()
-            opened.login()
-            portal = opened
-        except PortalError as e:
-            if opened is not None:
-                opened.__exit__(None, None, None)  # close the browser window
-            ui.problem(e.problem, e.fix)
-            portal = None
-            if not ui.yes("Continue without screenshots?", True):
-                raise SystemExit(EXIT_TOOL) from None
-
-    def screenshots(outcome: RunOutcome, mapping) -> list[Picture]:
-        if portal is None:
-            return []
-        ui.heading("Portal screenshots")
-        rows = [(rm.row, rm.test_ids, _what(catalogue, rm.test_ids)) for rm in entry.rows]
-        ids = {"org_id": org_id, "site_id": site_id}
-        taken = take_screenshots(
-            portal, rows, outcome.results, ids, outcome.run_dir / "screenshots"
-        )
-        return [
-            Picture(
-                cell=f"{mapping.evidence_column}{shot.row}",
-                png=png,
-                name=f"portal:r{shot.row}:{shot.device_name}",
-                description=caption(shot, url),
-            )
-            for shot, png, url in taken
-        ]
-
     cfg = RunConfig(
         site_id=site_id,
         org_id=org_id,
@@ -424,20 +384,13 @@ def run_section(
         profile=profile,
         mapping=MAPPING,
     )
-    try:
-        outcome = run(
-            cfg,
-            session=session,
-            sleep=sleep,
-            stderr=_Progress(ui),
-            on_results=live_printer(ui, catalogue),
-            screenshots=screenshots,
-        )
-    finally:
-        if portal is not None:
-            if portal.blocked:
-                ui.say(f"  read-only lock blocked {len(portal.blocked)} portal request(s)")
-            portal.__exit__(None, None, None)
+    outcome = run(
+        cfg,
+        session=session,
+        sleep=sleep,
+        stderr=_Progress(ui),
+        on_results=live_printer(ui, catalogue),
+    )
 
     ui.heading("Result")
     if outcome.tool_error:
@@ -455,13 +408,6 @@ def run_section(
             ).stdout.strip()
             subprocess.run(["explorer.exe", win], check=False)
     return outcome
-
-
-def _what(catalogue, test_ids) -> str:
-    for c in catalogue.checks:
-        if c.test_id in test_ids:
-            return f'"{c.mop.description}"'
-    return "the page this MOP row asks for"
 
 
 class _Progress:
@@ -490,7 +436,6 @@ def main(
     *,
     session: Any = None,
     sleep: Any = None,
-    portal_factory: Callable[..., Portal] = Portal,
 ) -> int:
     ui = ui or Ui()
     ui.heading("ivp-runner: Mist post-deployment verification")
@@ -528,7 +473,6 @@ def main(
                 profile=profile,
                 session=session,
                 sleep=sleep,
-                portal_factory=portal_factory,
             )
             last = outcome.exit_code
     except SystemExit as e:
