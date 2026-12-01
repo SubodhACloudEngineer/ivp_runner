@@ -13,6 +13,9 @@ Usage:
     # types only, never values, so the output is safe to share:
     python scripts/capture_samples.py --discovery --api-host api.ac2.mist.com [--org-id <org_uuid>]
 
+    # Switch data for "Verify Switches" (shapes only, safe to share):
+    python scripts/capture_samples.py --switches --site-id <site_uuid> --api-host api.ac2.mist.com
+
     # Only the site-insight / SLE candidates (for the interactive launcher):
     python scripts/capture_samples.py --insights-only \
         --org-id <org_uuid> --site-id <site_uuid> --api-host api.eu.mist.com
@@ -136,13 +139,20 @@ def main() -> int:
         "--insights-only", action="store_true", help="capture only the site-insight candidates"
     )
     ap.add_argument(
+        "--switches",
+        action="store_true",
+        help="capture switch candidates for Verify Switches; print their shape (no values)",
+    )
+    ap.add_argument(
         "--discovery",
         action="store_true",
         help="capture /self and the org's site list; print their shape (no values)",
     )
     args = ap.parse_args()
-    if not args.discovery and not (args.org_id and args.site_id):
-        ap.error("--org-id and --site-id are required (except with --discovery)")
+    if args.switches and not args.site_id:
+        ap.error("--switches needs --site-id")
+    if not (args.discovery or args.switches) and not (args.org_id and args.site_id):
+        ap.error("--org-id and --site-id are required (except with --discovery/--switches)")
 
     token = clean_token(os.environ.get("MIST_API_TOKEN"))
 
@@ -179,40 +189,80 @@ def shape(value, path: str = "", out: dict | None = None) -> dict[str, set[str]]
     return out
 
 
-def discovery(session: requests.Session, base: str, args, token: str) -> int:
-    """GET /api/v1/self and, with --org-id, the org's site list. Print shapes only."""
-    calls = [("discovery_self", "/api/v1/self", {})]
-    if args.org_id:
-        calls.append(("discovery_org_sites", f"/api/v1/orgs/{args.org_id}/sites", {"limit": 1000}))
+def print_shape(path: str, resp: requests.Response) -> None:
+    print(
+        f"\n=== shape of GET {path} "
+        f"(HTTP {resp.status_code}; field names and types only, no values) ==="
+    )
+    paging = sorted(k for k in resp.headers if k.lower().startswith("x-page-"))
+    if paging:
+        print(f"paging headers: {', '.join(paging)}")
+    try:
+        body = resp.json()
+    except ValueError:
+        print("(not JSON)")
+        return
+    if isinstance(body, list):
+        print(f"list of {len(body)} item(s)")
+    for p, kinds in sorted(shape(body).items()):
+        print(f"  {p}: {'/'.join(sorted(kinds))}")
+
+
+def shapes_only(session, base, token, calls, hide: dict[str, str]) -> int:
+    """GET each call, save it to samples/, print its shape with IDs masked."""
     failures = 0
     for slug, path, params in calls:
         resp = get(session, base, path, params)
-        save(slug, resp, token)
-        failures += not resp.ok
-        print(
-            f"\n=== shape of GET {path.replace(args.org_id or '-', '<org_id>')} "
-            f"(HTTP {resp.status_code}; field names and types only, no values) ==="
-        )
-        paging = sorted(k for k in resp.headers if k.lower().startswith("x-page-"))
-        if paging:
-            print(f"paging headers: {', '.join(paging)}")
         try:
-            body = resp.json()
-        except ValueError:
-            print("(not JSON)")
-            continue
-        if isinstance(body, list):
-            print(f"list of {len(body)} item(s)")
-        for p, kinds in sorted(shape(body).items()):
-            print(f"  {p}: {'/'.join(sorted(kinds))}")
+            save(slug, resp, token)
+        except AuthFailed:
+            if resp.status_code == 401:
+                raise
+        failures += not resp.ok
+        shown = path
+        for value, label in hide.items():
+            if value:
+                shown = shown.replace(value, label)
+        print_shape(shown, resp)
     print("\nCopy everything from the first '===' line and send it. The full responses are")
     print(f"in {SAMPLES_DIR} (git-ignored); they contain names, so don't share those files.")
     return failures
 
 
+def discovery(session: requests.Session, base: str, args, token: str) -> int:
+    """GET /api/v1/self and, with --org-id, the org's site list. Print shapes only."""
+    calls = [("discovery_self", "/api/v1/self", {})]
+    if args.org_id:
+        calls.append(("discovery_org_sites", f"/api/v1/orgs/{args.org_id}/sites", {"limit": 1000}))
+    return shapes_only(session, base, token, calls, {args.org_id or "": "<org_id>"})
+
+
+def switch_endpoints(site_id: str) -> list[tuple[str, str, dict]]:
+    """Candidates for "Verify Switches". Guesses at where the data lives, which is
+    why they are captured first: a 404 just means "not here". All GET; nothing
+    asks a device to run a command (that would be a write)."""
+    s = f"/api/v1/sites/{site_id}"
+    return [
+        # state, uptime, ports, alarms-ish fields per switch
+        ("switch_stats", f"{s}/stats/devices", {"type": "switch", "limit": 1000}),
+        # intended config (port profiles, VLANs) per switch
+        ("switch_devices", f"{s}/devices", {"type": "switch", "limit": 1000}),
+        # per-port state: up/down, speed, neighbour (uplinks/downlinks)
+        ("switch_ports", f"{s}/stats/ports/search", {"limit": 1000}),
+        # active alarms for "alarm free"
+        ("site_alarms", f"{s}/alarms/search", {"duration": "1d", "limit": 1000}),
+        # MAC / IP / VLAN / port as Mist sees it: a possible MAC-table source
+        ("wired_clients", f"{s}/wired_clients/search", {"limit": 1000}),
+    ]
+
+
 def capture(session: requests.Session, base: str, args, token: str) -> int:
     if args.discovery:
         return discovery(session, base, args, token)
+    if args.switches:
+        return shapes_only(
+            session, base, token, switch_endpoints(args.site_id), {args.site_id: "<site_id>"}
+        )
     failures = 0
     print("site insight candidates (a 404 just means the data is not there):")
     for slug, path, params in insight_endpoints(args.org_id, args.site_id):
